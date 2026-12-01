@@ -1,0 +1,94 @@
+name: Build victory.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# contents: write es necesario para crear el Release.
+permissions:
+  contents: write
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      # Busca la carpeta del proyecto (la que tiene Cargo.toml y apps/victory).
+      # Si no esta suelta en el repo, descomprime el/los .zip que haya subido.
+      - name: Localizar el proyecto (y descomprimir el zip si hace falta)
+        id: find
+        shell: pwsh
+        run: |
+          function Find-Project {
+            Get-ChildItem -Path . -Recurse -Depth 5 -Filter Cargo.toml -File |
+              Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' } |
+              Where-Object { Test-Path (Join-Path $_.DirectoryName 'apps/victory/Cargo.toml') } |
+              Select-Object -First 1
+          }
+          $hit = Find-Project
+          if (-not $hit) {
+            $zips = Get-ChildItem -Path . -Recurse -Depth 3 -Filter *.zip -File |
+              Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' }
+            $n = 0
+            foreach ($z in $zips) {
+              $n++
+              Write-Host "Descomprimiendo $($z.Name)..."
+              Expand-Archive -Path $z.FullName -DestinationPath "_unzipped/$n" -Force
+            }
+            $hit = Find-Project
+          }
+          if (-not $hit) {
+            Write-Host "No encontre el proyecto. Esto es lo que hay en el repo:"
+            Get-ChildItem -Path . -Recurse -Depth 2 -Force |
+              Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' } |
+              ForEach-Object { $_.FullName.Substring($PWD.Path.Length) }
+            throw "Falta Cargo.toml / apps/victory en el repo y en los zip."
+          }
+          $rel = [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $hit.DirectoryName)
+          if ([string]::IsNullOrEmpty($rel)) { $rel = '.' }
+          Write-Host "Proyecto en: $rel"
+          "dir=$rel" >> $env:GITHUB_OUTPUT
+
+      # Instala la version exacta de Rust fijada en rust-toolchain.toml
+      # (1.98.1, target x86_64-pc-windows-msvc).
+      - name: Instalar Rust
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.find.outputs.dir }}
+
+      - name: Compilar victory.exe (release)
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: cargo build --release --locked -p victory
+
+      - name: Reunir el exe
+        shell: pwsh
+        run: |
+          $exe = Join-Path '${{ steps.find.outputs.dir }}' 'target/release/victory.exe'
+          if (!(Test-Path $exe)) { throw "No se genero victory.exe" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe dist/victory.exe
+          Get-Item dist/victory.exe | Select-Object Name, Length
+
+      # Publica el exe suelto (sin zip) en la pestaña Releases del repo.
+      - name: Publicar Release con victory.exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: victory.exe build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          files: dist/victory.exe
+          make_latest: true
+          fail_on_unmatched_files: true
