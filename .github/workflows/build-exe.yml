@@ -1,0 +1,50 @@
+name: Build victory.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# contents: write es necesario para crear el Release.
+permissions:
+  contents: write
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      # Instala la version exacta de Rust fijada en rust-toolchain.toml
+      # (1.98.1, target x86_64-pc-windows-msvc).
+      - name: Instalar Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar victory.exe (release)
+        run: cargo build --release --locked -p victory
+
+      - name: Comprobar que existe el exe
+        run: |
+          if (!(Test-Path target\release\victory.exe)) { throw "No se genero victory.exe" }
+          Get-Item target\release\victory.exe | Select-Object Name, Length
+
+      # Publica el exe suelto (sin zip) en la pestaña Releases del repo.
+      - name: Publicar Release con victory.exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: victory.exe build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          files: target/release/victory.exe
+          make_latest: true
+          fail_on_unmatched_files: true
